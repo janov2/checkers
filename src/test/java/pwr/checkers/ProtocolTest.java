@@ -23,7 +23,7 @@ class ProtocolTest {
                     + "w.w.w.w.";
 
     @Test
-    void formatsAndParsesControlMessagesWithoutPayload() {
+    void formatsAndParsesControlMessagesWithoutData() {
         assertEquals("WAIT", Protocol.formatWait());
         assertEquals("RESIGN", Protocol.formatResign());
         assertEquals("QUIT", Protocol.formatQuit());
@@ -59,7 +59,7 @@ class ProtocolTest {
 
         Message parsed = Protocol.parse(boardLine);
         assertEquals(MessageType.BOARD, parsed.type());
-        assertEquals(SAMPLE_BOARD, parsed.payload());
+        assertEquals(SAMPLE_BOARD, parsed.data());
     }
 
     @Test

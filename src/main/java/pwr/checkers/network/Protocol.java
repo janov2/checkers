@@ -28,28 +28,28 @@ public final class Protocol {
         ERROR(true),
         GAME_OVER(true);
 
-        private final boolean requiresPayload;
+        private final boolean needsData;
 
-        MessageType(boolean requiresPayload) {
-            this.requiresPayload = requiresPayload;
+        MessageType(boolean needsData) {
+            this.needsData = needsData;
         }
 
-        public boolean requiresPayload() {
-            return requiresPayload;
+        public boolean needsData() {
+            return needsData;
         }
     }
 
-    public record Message(MessageType type, String payload) {
+    public record Message(MessageType type, String data) {
         public Message {
             Objects.requireNonNull(type, "type must not be null");
-            payload = payload == null ? "" : payload;
+            data = data == null ? "" : data;
         }
 
         public PieceColor asColor() {
             if (type != MessageType.START && type != MessageType.TURN) {
-                throw new IllegalStateException("Message type " + type + " does not carry a PieceColor");
+                throw new IllegalStateException("Message type " + type + " does not contain a color");
             }
-            return PieceColor.valueOf(payload);
+            return PieceColor.valueOf(data);
         }
     }
 
@@ -58,7 +58,7 @@ public final class Protocol {
         if (!isValidMoveNotation(normalized)) {
             throw new IllegalArgumentException("Invalid move notation: " + moveNotation);
         }
-        return formatWithPayload(MessageType.MOVE, normalized);
+        return formatLine(MessageType.MOVE, normalized);
     }
 
     public static String formatResign() {
@@ -75,17 +75,17 @@ public final class Protocol {
 
     public static String formatStart(PieceColor color) {
         Objects.requireNonNull(color, "color must not be null");
-        return formatWithPayload(MessageType.START, color.name());
+        return formatLine(MessageType.START, color.name());
     }
 
     public static String formatBoard(String serializedBoard) {
         validateSerializedBoard(serializedBoard);
-        return formatWithPayload(MessageType.BOARD, serializedBoard);
+        return formatLine(MessageType.BOARD, serializedBoard);
     }
 
     public static String formatTurn(PieceColor color) {
         Objects.requireNonNull(color, "color must not be null");
-        return formatWithPayload(MessageType.TURN, color.name());
+        return formatLine(MessageType.TURN, color.name());
     }
 
     public static String formatMoveOk() {
@@ -93,11 +93,11 @@ public final class Protocol {
     }
 
     public static String formatError(String message) {
-        return formatWithPayload(MessageType.ERROR, sanitizeSingleLine(message, "Error message"));
+        return formatLine(MessageType.ERROR, sanitizeSingleLine(message, "Error message"));
     }
 
     public static String formatGameOver(String reason) {
-        return formatWithPayload(MessageType.GAME_OVER, sanitizeSingleLine(reason, "Game over reason"));
+        return formatLine(MessageType.GAME_OVER, sanitizeSingleLine(reason, "Game over reason"));
     }
 
     public static String normalizeMoveNotation(String rawNotation) {
@@ -121,7 +121,7 @@ public final class Protocol {
         String trimmed = rawLine.trim();
         int spaceIndex = trimmed.indexOf(' ');
         String commandToken = spaceIndex < 0 ? trimmed : trimmed.substring(0, spaceIndex);
-        String payload = spaceIndex < 0 ? "" : trimmed.substring(spaceIndex + 1).trim();
+        String data = spaceIndex < 0 ? "" : trimmed.substring(spaceIndex + 1).trim();
 
         MessageType type;
         try {
@@ -130,37 +130,37 @@ public final class Protocol {
             throw new IllegalArgumentException("Unknown protocol command: " + commandToken, e);
         }
 
-        if (type.requiresPayload() && payload.isEmpty()) {
-            throw new IllegalArgumentException("Missing payload for command: " + type);
+        if (type.needsData() && data.isEmpty()) {
+            throw new IllegalArgumentException("Missing data for command: " + type);
         }
-        if (!type.requiresPayload() && !payload.isEmpty()) {
-            throw new IllegalArgumentException("Unexpected payload for command: " + type);
+        if (!type.needsData() && !data.isEmpty()) {
+            throw new IllegalArgumentException("Unexpected data for command: " + type);
         }
 
-        validatePayload(type, payload);
-        return new Message(type, payload);
+        validateData(type, data);
+        return new Message(type, data);
     }
 
-    private static void validatePayload(MessageType type, String payload) {
+    private static void validateData(MessageType type, String data) {
         switch (type) {
-            case START, TURN -> parseColor(type, payload);
-            case BOARD -> validateSerializedBoard(payload);
+            case START, TURN -> parseColor(type, data);
+            case BOARD -> validateSerializedBoard(data);
             case MOVE -> {
-                if (payload.contains("\n") || payload.contains("\r")) {
-                    throw new IllegalArgumentException("Move payload must be a single line");
+                if (data.contains("\n") || data.contains("\r")) {
+                    throw new IllegalArgumentException("Move data must be a single line");
                 }
             }
             default -> {
-                // Other commands only require non-empty single-line payload or no payload.
+                // Other commands only require non-empty single-line data or no data.
             }
         }
     }
 
-    private static void parseColor(MessageType type, String payload) {
+    private static void parseColor(MessageType type, String data) {
         try {
-            PieceColor.valueOf(payload);
+            PieceColor.valueOf(data);
         } catch (IllegalArgumentException e) {
-            throw new IllegalArgumentException("Invalid color for " + type + ": " + payload, e);
+            throw new IllegalArgumentException("Invalid color for " + type + ": " + data, e);
         }
     }
 
@@ -183,7 +183,7 @@ public final class Protocol {
         return text.trim().replaceAll("[\\r\\n]+", " ");
     }
 
-    private static String formatWithPayload(MessageType type, String payload) {
-        return type.name() + " " + payload;
+    private static String formatLine(MessageType type, String data) {
+        return type.name() + " " + data;
     }
 }
