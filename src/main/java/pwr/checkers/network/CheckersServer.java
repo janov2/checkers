@@ -3,12 +3,11 @@ package pwr.checkers.network;
 import pwr.checkers.game.Game;
 import pwr.checkers.game.MoveResult;
 import pwr.checkers.model.PieceColor;
+import pwr.checkers.network.Protocol.MessageType;
 
 import java.io.IOException;
-import java.io.PrintWriter;
 import java.net.ServerSocket;
 import java.net.Socket;
-import java.nio.charset.StandardCharsets;
 
 /**
  * TCP server that pairs two players and delegates move validation to {@link Game}.
@@ -49,88 +48,52 @@ public class CheckersServer {
         running = true;
 
         try {
-            waitForPlayers();
-            rejectExtraConnections();
+            Socket whiteSocket = serverSocket.accept();
+            whitePlayer = new ClientHandler(whiteSocket, PieceColor.WHITE, this);
+            Thread whiteThread = new Thread(whitePlayer, "white-player");
+            whiteThread.start();
+            whitePlayer.send(Protocol.format(MessageType.WAIT));
+
+            Socket blackSocket = serverSocket.accept();
+            blackPlayer = new ClientHandler(blackSocket, PieceColor.BLACK, this);
+            Thread blackThread = new Thread(blackPlayer, "black-player");
+            blackThread.start();
+
+            closeServerSocket();
+            startGame();
+
+            whiteThread.join();
+            blackThread.join();
         } catch (IOException e) {
             if (running) {
                 throw e;
             }
-        }
-    }
-
-    private void waitForPlayers() throws IOException {
-        while (running && !gameStarted) {
-            Socket socket = serverSocket.accept();
-            acceptPlayer(socket);
-        }
-    }
-
-    private synchronized void acceptPlayer(Socket socket) throws IOException {
-        if (whitePlayer == null || !whitePlayer.isConnected()) {
-            whitePlayer = startHandler(socket, PieceColor.WHITE, "white-player");
-            whitePlayer.send(Protocol.formatWait());
-            return;
-        }
-
-        if (blackPlayer == null || !blackPlayer.isConnected()) {
-            blackPlayer = startHandler(socket, PieceColor.BLACK, "black-player");
-            startGame();
-            return;
-        }
-
-        rejectSocket(socket, "Game is already full");
-    }
-
-    private ClientHandler startHandler(Socket socket, PieceColor color, String threadName) throws IOException {
-        ClientHandler handler = new ClientHandler(socket, color, this);
-        Thread thread = new Thread(handler, threadName);
-        thread.setDaemon(true);
-        thread.start();
-        return handler;
-    }
-
-    private void rejectExtraConnections() throws IOException {
-        while (running && !gameEnded) {
-            Socket extra = serverSocket.accept();
-            rejectSocket(extra, "Game is already full");
-        }
-    }
-
-    private void rejectSocket(Socket socket, String reason) {
-        try (socket;
-             PrintWriter out = new PrintWriter(socket.getOutputStream(), true, StandardCharsets.UTF_8)) {
-            out.println(Protocol.formatError(reason));
-        } catch (IOException ignored) {
-            // Best-effort rejection message.
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
     }
 
     private synchronized void startGame() {
         gameStarted = true;
-        whitePlayer.send(Protocol.formatStart(PieceColor.WHITE));
-        blackPlayer.send(Protocol.formatStart(PieceColor.BLACK));
+        whitePlayer.send(Protocol.format(MessageType.START, PieceColor.WHITE));
+        blackPlayer.send(Protocol.format(MessageType.START, PieceColor.BLACK));
         broadcastState();
     }
 
-    synchronized void handleMove(ClientHandler sender, String rawMoveNotation) {
+    synchronized void handleMove(ClientHandler sender, String rawMove) {
         if (!gameStarted || gameEnded) {
-            sender.send(Protocol.formatError("Game is not active"));
+            sender.send(Protocol.format(MessageType.ERROR, "Game is not active"));
             return;
         }
 
-        String normalized = Protocol.normalizeMoveNotation(rawMoveNotation);
-        if (!Protocol.isValidMoveNotation(normalized)) {
-            sender.send(Protocol.formatError("Invalid move format. Use e.g. A3-B4"));
-            return;
-        }
-
-        MoveResult result = game.processMove(sender.getColor(), normalized);
+        String move = Protocol.normalizeMove(rawMove);
+        MoveResult result = game.processMove(sender.getColor(), move);
         if (!result.valid()) {
-            sender.send(Protocol.formatError(result.message()));
+            sender.send(Protocol.format(MessageType.ERROR, result.message()));
             return;
         }
 
-        sender.send(Protocol.formatMoveOk());
+        sender.send(Protocol.format(MessageType.MOVE_OK));
         broadcastState();
     }
 
@@ -138,48 +101,25 @@ public class CheckersServer {
         if (!gameStarted || gameEnded) {
             return;
         }
+        gameEnded = true;
         PieceColor winner = sender.getColor().opposite();
-        broadcast(Protocol.formatGameOver(sender.getColor() + " resigned. Winner: " + winner));
-        endGame();
+        broadcast(Protocol.format(MessageType.GAME_OVER, sender.getColor() + " resigned. Winner: " + winner));
     }
 
     synchronized void handleDisconnect(ClientHandler sender) {
-        if (gameEnded) {
+        if (gameEnded || !gameStarted) {
             return;
         }
-        if (!gameStarted) {
-            if (sender == whitePlayer) {
-                whitePlayer = null;
-            }
-            return;
-        }
-
+        gameEnded = true;
         ClientHandler other = sender == whitePlayer ? blackPlayer : whitePlayer;
         if (other != null && other.isConnected()) {
-            other.send(Protocol.formatGameOver("Opponent disconnected"));
-        }
-        endGame();
-    }
-
-    private void endGame() {
-        running = false;
-        gameEnded = true;
-        closeServerSocket();
-    }
-
-    private void closeServerSocket() {
-        if (serverSocket != null && !serverSocket.isClosed()) {
-            try {
-                serverSocket.close();
-            } catch (IOException ignored) {
-                // Socket already closed.
-            }
+            other.send(Protocol.format(MessageType.GAME_OVER, "Opponent disconnected"));
         }
     }
 
     private void broadcastState() {
-        broadcast(Protocol.formatBoard(game.serializeBoard()));
-        broadcast(Protocol.formatTurn(game.getCurrentTurn()));
+        broadcast(Protocol.format(MessageType.BOARD, game.serializeBoard()));
+        broadcast(Protocol.format(MessageType.TURN, game.getCurrentTurn()));
     }
 
     private void broadcast(String message) {
@@ -203,20 +143,20 @@ public class CheckersServer {
         closeServerSocket();
     }
 
-    public static void main(String[] args) {
-        int port = DEFAULT_PORT;
-        if (args.length > 0) {
+    private void closeServerSocket() {
+        if (serverSocket != null && !serverSocket.isClosed()) {
             try {
-                port = Integer.parseInt(args[0]);
-            } catch (NumberFormatException e) {
-                System.err.println("Invalid port number, using default " + DEFAULT_PORT);
+                serverSocket.close();
+            } catch (IOException ignored) {
             }
         }
+    }
 
-        CheckersServer server = new CheckersServer(port);
+    public static void main(String[] args) {
+        int port = args.length > 0 ? Integer.parseInt(args[0]) : DEFAULT_PORT;
         System.out.println("Checkers server listening on port " + port);
         try {
-            server.start();
+            new CheckersServer(port).start();
         } catch (IOException e) {
             System.err.println("Server error: " + e.getMessage());
         }

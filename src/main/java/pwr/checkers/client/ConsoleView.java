@@ -26,7 +26,7 @@ public class ConsoleView implements GameView {
 
     @Override
     public void showStart(PieceColor myColor) {
-        out.println("Game started! Your color: " + myColor);
+        out.println("Game started. Your color: " + myColor);
     }
 
     @Override

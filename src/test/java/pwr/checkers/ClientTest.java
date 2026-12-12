@@ -48,24 +48,20 @@ class ClientTest {
             assertNotNull(blackView.board);
             assertFalse(blackView.myTurn);
 
-            // Black tries to move out of turn.
             black.sendMove("A6-B5");
             waitUntil(() -> blackView.lastError != null);
             assertTrue(blackView.lastError.contains("WHITE"));
 
-            // White makes a valid move.
             white.sendMove("a3-b4");
             waitUntil(() -> whiteView.moveOkCount == 1
                     && blackView.myTurn
                     && !whiteView.myTurn);
             assertEquals(PieceColor.BLACK, whiteView.currentTurn);
 
-            // Black responds.
             black.sendMove("B6-A5");
             waitUntil(() -> blackView.moveOkCount == 1 && whiteView.myTurn);
             assertEquals(PieceColor.WHITE, blackView.currentTurn);
 
-            // White resigns.
             assertTrue(white.handleUserInput("resign"));
             waitUntil(() -> white.isGameOver() && black.isGameOver());
             assertTrue(whiteView.gameOverReason.contains("WHITE resigned"));
@@ -74,7 +70,7 @@ class ClientTest {
     }
 
     @Test
-    void rejectsBadMoveLocallyAndHandlesQuit() throws Exception {
+    void handlesQuitAndNotifiesOpponent() throws Exception {
         int port = startServer();
 
         TestView whiteView = new TestView();
@@ -87,10 +83,6 @@ class ClientTest {
             waitUntil(() -> whiteView.waiting);
             black.connect();
             waitUntil(() -> whiteView.myTurn && blackView.board != null);
-
-            white.sendMove("Z9-B4");
-            assertNotNull(whiteView.lastError);
-            assertTrue(whiteView.lastError.contains("Invalid move format"));
 
             assertFalse(white.handleUserInput("quit"));
             assertFalse(white.isRunning());
@@ -108,7 +100,6 @@ class ClientTest {
             try {
                 server.start();
             } catch (IOException ignored) {
-                // Server stopped during teardown or game end.
             }
         }, "test-server");
         thread.setDaemon(true);

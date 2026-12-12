@@ -4,6 +4,7 @@ import pwr.checkers.model.PieceColor;
 import pwr.checkers.network.CheckersServer;
 import pwr.checkers.network.Protocol;
 import pwr.checkers.network.Protocol.Message;
+import pwr.checkers.network.Protocol.MessageType;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -29,10 +30,6 @@ public class CheckersClient implements AutoCloseable {
     private volatile boolean gameOver;
     private volatile PieceColor myColor;
 
-    public CheckersClient(GameView view) {
-        this("localhost", CheckersServer.DEFAULT_PORT, view);
-    }
-
     public CheckersClient(String host, int port, GameView view) {
         this.host = host;
         this.port = port;
@@ -57,19 +54,15 @@ public class CheckersClient implements AutoCloseable {
         out = new PrintWriter(socket.getOutputStream(), true, StandardCharsets.UTF_8);
         running = true;
 
-        Thread listenerThread = new Thread(this::listenLoop, "client-listener");
-        listenerThread.setDaemon(true);
-        listenerThread.start();
+        Thread listener = new Thread(this::listenLoop, "client-listener");
+        listener.setDaemon(true);
+        listener.start();
     }
 
     public void readCommands(InputStream input) {
         Scanner scanner = new Scanner(input, StandardCharsets.UTF_8);
         while (running && !gameOver && scanner.hasNextLine()) {
-            String line = scanner.nextLine();
-            if (!running || gameOver) {
-                break;
-            }
-            if (!handleUserInput(line)) {
+            if (!handleUserInput(scanner.nextLine())) {
                 break;
             }
         }
@@ -79,42 +72,31 @@ public class CheckersClient implements AutoCloseable {
         if (input == null) {
             return true;
         }
-        String trimmed = input.trim();
-        if (trimmed.isEmpty()) {
+        String text = input.trim();
+        if (text.isEmpty()) {
             return true;
         }
-        if ("quit".equalsIgnoreCase(trimmed) || "exit".equalsIgnoreCase(trimmed)) {
+        if ("quit".equalsIgnoreCase(text) || "exit".equalsIgnoreCase(text)) {
             close();
             return false;
         }
-        if ("resign".equalsIgnoreCase(trimmed)) {
-            sendResign();
+        if ("resign".equalsIgnoreCase(text)) {
+            send(Protocol.format(MessageType.RESIGN));
             return true;
         }
-        sendMove(trimmed);
+        sendMove(text);
         return true;
     }
 
-    public void sendMove(String rawMoveNotation) {
-        if (!running || gameOver) {
-            return;
-        }
-        String normalized = Protocol.normalizeMoveNotation(rawMoveNotation);
-        if (!Protocol.isValidMoveNotation(normalized)) {
-            view.showError("Invalid move format. Use e.g. A3-B4");
-            return;
-        }
-        sendLine(Protocol.formatMove(normalized));
-    }
-
-    public void sendResign() {
-        if (running && !gameOver) {
-            sendLine(Protocol.formatResign());
+    public void sendMove(String rawMove) {
+        String move = Protocol.normalizeMove(rawMove);
+        if (!move.isEmpty()) {
+            send(Protocol.format(MessageType.MOVE, move));
         }
     }
 
-    private synchronized void sendLine(String line) {
-        if (out != null && running) {
+    private synchronized void send(String line) {
+        if (out != null && running && !gameOver) {
             out.println(line);
         }
     }
@@ -126,83 +108,69 @@ public class CheckersClient implements AutoCloseable {
                 handleServerLine(line);
             }
         } catch (IOException ignored) {
-            // Connection closed locally or by server.
         } finally {
             if (running && !gameOver) {
                 view.showError("Disconnected from server.");
             }
             running = false;
-            closeSocket();
         }
     }
 
     private void handleServerLine(String line) {
-        Message message;
+        Message msg;
         try {
-            message = Protocol.parse(line);
+            msg = Protocol.parse(line);
         } catch (IllegalArgumentException e) {
-            view.showError("Invalid server message: " + e.getMessage());
+            view.showError(e.getMessage());
             return;
         }
 
-        switch (message.type()) {
+        switch (msg.type()) {
             case WAIT -> view.showWaiting();
             case START -> {
-                myColor = message.asColor();
+                myColor = msg.asColor();
                 view.showStart(myColor);
             }
-            case BOARD -> view.showBoard(message.data());
+            case BOARD -> view.showBoard(msg.data());
             case TURN -> {
-                PieceColor turn = message.asColor();
+                PieceColor turn = msg.asColor();
                 view.showTurn(turn, turn == myColor);
             }
             case MOVE_OK -> view.showMoveOk();
-            case ERROR -> view.showError(message.data());
+            case ERROR -> view.showError(msg.data());
             case GAME_OVER -> {
                 gameOver = true;
                 running = false;
-                view.showGameOver(message.data());
+                view.showGameOver(msg.data());
             }
-            default -> view.showError("Unsupported message: " + message.type());
+            default -> view.showError("Unsupported message: " + msg.type());
         }
     }
 
     @Override
     public void close() {
         if (running) {
-            sendLine(Protocol.formatQuit());
+            send(Protocol.format(MessageType.QUIT));
         }
         running = false;
-        closeSocket();
-    }
-
-    private void closeSocket() {
         if (socket != null && !socket.isClosed()) {
             try {
                 socket.close();
             } catch (IOException ignored) {
-                // Socket already closed.
             }
         }
     }
 
     public static void main(String[] args) {
         String host = args.length > 0 ? args[0] : "localhost";
-        int port = CheckersServer.DEFAULT_PORT;
-        if (args.length > 1) {
-            try {
-                port = Integer.parseInt(args[1]);
-            } catch (NumberFormatException e) {
-                System.err.println("Invalid port, using default " + CheckersServer.DEFAULT_PORT);
-            }
-        }
+        int port = args.length > 1 ? Integer.parseInt(args[1]) : CheckersServer.DEFAULT_PORT;
 
         GameView view = new ConsoleView();
         try (CheckersClient client = new CheckersClient(host, port, view)) {
             client.connect();
             client.readCommands(System.in);
         } catch (IOException e) {
-            view.showError("Could not connect to server: " + e.getMessage());
+            view.showError("Could not connect: " + e.getMessage());
         }
     }
 }

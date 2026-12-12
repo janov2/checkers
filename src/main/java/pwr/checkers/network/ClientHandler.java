@@ -2,6 +2,7 @@ package pwr.checkers.network;
 
 import pwr.checkers.model.PieceColor;
 import pwr.checkers.network.Protocol.Message;
+import pwr.checkers.network.Protocol.MessageType;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -48,36 +49,29 @@ public class ClientHandler implements Runnable {
         try {
             String line;
             while (connected && (line = in.readLine()) != null) {
-                if (!handleLine(line)) {
-                    break;
+                Message msg;
+                try {
+                    msg = Protocol.parse(line);
+                } catch (IllegalArgumentException e) {
+                    send(Protocol.format(MessageType.ERROR, e.getMessage()));
+                    continue;
+                }
+
+                switch (msg.type()) {
+                    case MOVE -> server.handleMove(this, msg.data());
+                    case RESIGN -> server.handleResign(this);
+                    case QUIT -> {
+                        return;
+                    }
+                    default -> send(Protocol.format(MessageType.ERROR, "Unexpected command: " + msg.type()));
                 }
             }
         } catch (IOException ignored) {
-            // Connection closed or reset by peer; handled in finally.
+            // Connection closed.
         } finally {
             close();
             server.handleDisconnect(this);
         }
-    }
-
-    private boolean handleLine(String line) {
-        Message message;
-        try {
-            message = Protocol.parse(line);
-        } catch (IllegalArgumentException e) {
-            send(Protocol.formatError(e.getMessage()));
-            return true;
-        }
-
-        switch (message.type()) {
-            case MOVE -> server.handleMove(this, message.data());
-            case RESIGN -> server.handleResign(this);
-            case QUIT -> {
-                return false;
-            }
-            default -> send(Protocol.formatError("Unexpected command: " + message.type()));
-        }
-        return true;
     }
 
     public void close() {
@@ -85,7 +79,6 @@ public class ClientHandler implements Runnable {
         try {
             socket.close();
         } catch (IOException ignored) {
-            // Socket already closed.
         }
     }
 }
